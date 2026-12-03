@@ -25,6 +25,13 @@ proc context_enter {command operation} {
     lappend ::contexts [list $context $scannerArgs]
 }
 
+proc edit_source_after_scan {command code result operation} {
+    set path [lindex [lindex $command 2] 1]
+    set ch [open $path a]
+    puts $ch "-- changed after discovery"
+    close $ch
+}
+
 proc exercise {root} {
     set src [file join $root leaf.vhd]
     write_file $src {entity leaf is
@@ -101,6 +108,17 @@ file_sets:
         --vhdl-frontend experimental -vhdl-std 2008
     equal $::calls {} explicit-file-admitted
     equal [dict get [lindex $::contexts 0 0] edition kind] explicit-file file-provenance
+
+    set ::calls {}
+    trace add execution $scanner leave edit_source_after_scan
+    set code [catch {::aurig::doc::project_documenter {*}$args -config $manifest} msg opts]
+    trace remove execution $scanner leave edit_source_after_scan
+    equal $code 1 changed-source-rejected
+    equal [dict get $opts -errorcode] {AURIG DOC FRONTEND SOURCE_CHANGED} changed-source-code
+    equal $::calls {} changed-source-no-legacy
+    if {[dict exists $opts -errorstack]} {
+        equal [string first "architecture rtl of leaf is" [dict get $opts -errorstack]] -1 no-snapshot-in-error-stack
+    }
 }
 
 set root [file normalize [file join [pwd] doc_frontend_[pid]_[clock clicks]]]

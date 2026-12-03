@@ -595,7 +595,7 @@ proc ::aurig::doc::_emit_index {outdir fmt projectName topEntity hierarchy entit
 }
 
 # Generate VHDL source code viewer page with syntax highlighting
-proc ::aurig::doc::_emit_source_viewer {sourceFile outdir {includeLogo 0} {snapshot {}}} {
+proc ::aurig::doc::_emit_source_viewer {sourceFile outdir {includeLogo 0} {snapshotVar ""}} {
     set fileName [file tail $sourceFile]
     set slug [::aurig::doc::_slug $fileName]
     set outFile [file join $outdir "src_${slug}.html"]
@@ -606,8 +606,11 @@ proc ::aurig::doc::_emit_source_viewer {sourceFile outdir {includeLogo 0} {snaps
             "Input file is not a regular file: $sourceFile"
     }
     set source [::aurig::core::util::read_vhdl_source $sourceFile]
-    if {$snapshot ne {} && $snapshot ne [list [file normalize $sourceFile] $source]} {
-        _vhdl_source_changed $sourceFile
+    if {$snapshotVar ne ""} {
+        upvar 1 $snapshotVar snapshot
+        if {$snapshot ne [list [file normalize $sourceFile] $source]} {
+            _vhdl_source_changed $sourceFile
+        }
     }
 
     set htmlEscapes {& &amp; < &lt; > &gt; ' &#39; \" &quot;}
@@ -973,9 +976,14 @@ proc ::aurig::doc::_record_project_source_error {failuresVar path message option
     }
 }
 
-proc ::aurig::doc::_project_source_viewer {path outdir includeLogo failuresVar {snapshot {}}} {
+proc ::aurig::doc::_project_source_viewer {path outdir includeLogo failuresVar {snapshotVar ""}} {
     upvar 1 $failuresVar failures
-    if {![catch {::aurig::doc::_emit_source_viewer $path $outdir $includeLogo $snapshot} viewer options]} {
+    if {$snapshotVar ne ""} {
+        # Keep decoded text out of the viewer's arguments and error frames.
+        upvar 1 $snapshotVar snapshot
+        set snapshotVar snapshot
+    }
+    if {![catch {::aurig::doc::_emit_source_viewer $path $outdir $includeLogo $snapshotVar} viewer options]} {
         return $viewer
     }
     if {![::aurig::doc::_is_source_error $options]} {
@@ -1777,7 +1785,8 @@ proc ::aurig::doc::project_documenter {args} {
         }
 
         if {$verbosity > 1} { puts "  Creating viewer for: [file tail $filepath]" }
-        set viewer [::aurig::doc::_project_source_viewer $filepath $outdir $includeLogo sourceFailures $snapshot]
+        set snapshotVar [expr {$snapshot eq {} ? "" : "snapshot"}]
+        set viewer [::aurig::doc::_project_source_viewer $filepath $outdir $includeLogo sourceFailures $snapshotVar]
         unset snapshot
         if {$viewer eq ""} continue
         dict set sourceViewerMap $filepath $viewer
