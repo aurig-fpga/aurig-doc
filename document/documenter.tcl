@@ -54,7 +54,40 @@ proc ::aurig::doc::_is_source_error {options} {
 	return [expr {$prefix in {{AURIG CORE SOURCE} {AURIG DOC SOURCE}}}]
 }
 
-proc ::aurig::doc::_scan_vhdl_source {path} {
+proc ::aurig::doc::_require_vhdl_frontend {frontend} {
+	if {$frontend eq "legacy"} { return }
+	if {$frontend ne "experimental"} {
+		return -code error -errorcode {AURIG DOC FRONTEND OPTION} \
+			"--vhdl-frontend must be legacy or experimental"
+	}
+	if {![llength [info commands ::aurig::core::analyze::vhdlscan_with_context]] ||
+		![llength [info commands ::aurig::core::analyze::vhdlscan_context_capability]] ||
+		[catch {::aurig::core::analyze::vhdlscan_context_capability} revision] || $revision ne "1"} {
+		return -code error -errorcode {AURIG DOC FRONTEND CAPABILITY} \
+			"The experimental VHDL frontend requires aurig-core context capability revision 1. Select the qualified Core checkout with TCLLIBPATH."
+	}
+}
+
+proc ::aurig::doc::_vhdl_edition_evidence {edition kind source} {
+	if {$edition eq ""} { return [dict create state unknown] }
+	if {$edition ni {1993 2002 2008}} { return [dict create state unsupported] }
+	return [dict create state known value $edition kind $kind scope $source]
+}
+
+proc ::aurig::doc::_context_scan_failed {receipt} {
+	# A failed or missing receipt cannot establish a legacy refusal.
+	return [expr {![dict exists $receipt route] || [dict get $receipt route] ni {legacy precheck}}]
+}
+
+proc ::aurig::doc::_scan_vhdl_source {path {frontend legacy} {contexts {}} {receiptVar ""} {snapshotVar ""}} {
+	if {$frontend eq "experimental"} {
+		upvar 1 $receiptVar receipt
+		set receipt [dict create route precheck]
+		if {$snapshotVar ne ""} {
+			upvar 1 $snapshotVar snapshot
+			set snapshot {}
+		}
+	}
 	if {![file exists $path]} {
 		# Preserve Core's structured OPEN failure. The parser has a separate
 		# precheck that reports a missing path as an ordinary Tcl error.
@@ -64,7 +97,41 @@ proc ::aurig::doc::_scan_vhdl_source {path} {
 		return -code error -errorcode {AURIG DOC SOURCE NOT_REGULAR} \
 			"Input file is not a regular file: $path"
 	}
-	return [::aurig::core::analyze::vhdlscan -in $path -verbosity 0]
+	if {$frontend eq "legacy"} {
+		return [::aurig::core::analyze::vhdlscan -in $path -verbosity 0]
+	}
+	set context [dict create route experimental]
+	if {[dict exists $contexts $path]} { set context [dict get $contexts $path] }
+	set trackSnapshot [expr {$snapshotVar ne "" && [dict exists $context edition state] &&
+		[dict get $context edition state] eq "known"}]
+	if {$trackSnapshot} {
+		# This is a change detector for Doc reuse, not evidence supplied to Core.
+		# Core independently acquires the source used by its proof.
+		if {![catch {::aurig::core::util::read_vhdl_source $path} decoded]} {
+			set snapshot [list [dict get $context source path] $decoded]
+		}
+	}
+	# Core writes a best-effort observation into this ordinary local name.
+	# Clear it before every attempt and keep it outside public results.
+	set observation {}
+	set code [catch {
+		::aurig::core::analyze::vhdlscan_with_context $context [list -in $path -verbosity 0] observation
+	} result options]
+	set receipt $observation
+	if {$code} { return -options $options $result }
+	if {$trackSnapshot} {
+		if {![_context_scan_failed $receipt]} {
+			set snapshot {}
+		} elseif {$snapshot eq ""} {
+			_vhdl_source_changed $path
+		}
+	}
+	return $result
+}
+
+proc ::aurig::doc::_vhdl_source_changed {path} {
+	return -code error -errorcode {AURIG DOC FRONTEND SOURCE_CHANGED} \
+		"VHDL source changed during experimental documentation: $path. Retry with stable project inputs."
 }
 
 # Tcl 8.5 writes each surrogate as a separate UTF-8 sequence. Combine
@@ -134,6 +201,8 @@ proc ::aurig::doc::documenter {args} {
 	set input_file ""
 	set format ""
 	set output_file ""
+	set frontend legacy
+	set edition ""
 
 	set i 0
 	while {$i < [llength $args]} {
@@ -157,6 +226,12 @@ proc ::aurig::doc::documenter {args} {
 			}
 			"-output" {
 				set output_file $value
+			}
+			"--vhdl-frontend" {
+				set frontend $value
+			}
+			"-vhdl-std" {
+				set edition $value
 			}
 			default {
 				puts "ERROR: Invalid switch: $switch"
@@ -198,8 +273,16 @@ proc ::aurig::doc::documenter {args} {
 
 	# Use the structured parser to analyze the VHDL file
 	::aurig::doc::_require_source_reader
-	if {[catch {set parse_dict [::aurig::doc::_scan_vhdl_source $input_file]} err options]} {
-		if {[::aurig::doc::_is_source_error $options]} {
+	::aurig::doc::_require_vhdl_frontend $frontend
+	set contexts {}
+	if {$frontend eq "experimental" && $edition ne "" && ![catch {file normalize $input_file} path]} {
+		set source [dict create path $path interpretation file]
+		dict set contexts $input_file [dict create route experimental source $source \
+			edition [_vhdl_edition_evidence $edition explicit-file $source]]
+	}
+	if {[catch {set parse_dict [::aurig::doc::_scan_vhdl_source $input_file $frontend $contexts receipt]} err options]} {
+		if {($frontend eq "experimental" && [_context_scan_failed $receipt]) ||
+			[::aurig::doc::_is_source_error $options]} {
 			return -options $options $err
 		}
 		puts "ERROR: Failed to parse VHDL file: $err"

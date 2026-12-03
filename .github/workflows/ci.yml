@@ -57,6 +57,7 @@ jobs:
             test/test_documenter_body_lines.tcl
             test/test_doc_source_encoding.tcl
             test/test_doc_runner.tcl
+            test/test_doc_frontend.tcl
             test/test_doc_tcllib_absent.tcl
             test/smoke/test_documenter_cleanup.tcl
           )
@@ -142,6 +143,7 @@ jobs:
             'test/test_documenter_body_lines.tcl'
             'test/test_doc_source_encoding.tcl'
             'test/test_doc_runner.tcl'
+            'test/test_doc_frontend.tcl'
             'test/test_doc_tcllib_absent.tcl'
             'test/smoke/test_documenter_cleanup.tcl'
           )

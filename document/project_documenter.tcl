@@ -595,7 +595,7 @@ proc ::aurig::doc::_emit_index {outdir fmt projectName topEntity hierarchy entit
 }
 
 # Generate VHDL source code viewer page with syntax highlighting
-proc ::aurig::doc::_emit_source_viewer {sourceFile outdir {includeLogo 0}} {
+proc ::aurig::doc::_emit_source_viewer {sourceFile outdir {includeLogo 0} {snapshot {}}} {
     set fileName [file tail $sourceFile]
     set slug [::aurig::doc::_slug $fileName]
     set outFile [file join $outdir "src_${slug}.html"]
@@ -606,6 +606,9 @@ proc ::aurig::doc::_emit_source_viewer {sourceFile outdir {includeLogo 0}} {
             "Input file is not a regular file: $sourceFile"
     }
     set source [::aurig::core::util::read_vhdl_source $sourceFile]
+    if {$snapshot ne {} && $snapshot ne [list [file normalize $sourceFile] $source]} {
+        _vhdl_source_changed $sourceFile
+    }
 
     set htmlEscapes {& &amp; < &lt; > &gt; ' &#39; \" &quot;}
     set sourceCode [string map $htmlEscapes [dict get $source text]]
@@ -970,9 +973,9 @@ proc ::aurig::doc::_record_project_source_error {failuresVar path message option
     }
 }
 
-proc ::aurig::doc::_project_source_viewer {path outdir includeLogo failuresVar} {
+proc ::aurig::doc::_project_source_viewer {path outdir includeLogo failuresVar {snapshot {}}} {
     upvar 1 $failuresVar failures
-    if {![catch {::aurig::doc::_emit_source_viewer $path $outdir $includeLogo} viewer options]} {
+    if {![catch {::aurig::doc::_emit_source_viewer $path $outdir $includeLogo $snapshot} viewer options]} {
         return $viewer
     }
     if {![::aurig::doc::_is_source_error $options]} {
@@ -1004,9 +1007,51 @@ proc ::aurig::doc::_raise_source_failures {failures {context ""}} {
     return -code error -errorcode [lindex $first 0] [join $messages "\n"]
 }
 
+# Reuse the qualified Core raw collector's two steps so provenance and
+# inventory come from the same expansion, including its legacy glob rules.
+proc ::aurig::doc::_collect_frontend_project_files {config cfgFormat contextsVar} {
+    upvar 1 $contextsVar contexts
+    if {$cfgFormat ne "yaml" ||
+        ![llength [info commands ::aurig::core::util::_collect_from_yaml]] ||
+        ![llength [info commands ::aurig::core::util::_merge_sort_unique]]} {
+        return [::aurig::core::util::collect_project_files -from $config -format $cfgFormat]
+    }
+    set records [::aurig::core::util::_collect_from_yaml $config {} 1]
+    set project [file normalize $config]
+    set memberships {}
+    set paths {}
+    dict for {key record} $records {
+        if {[dict get $record type] ne "vhdl"} continue
+        set member [dict get $record fullpath]
+        if {[catch {file normalize $member} path]} continue
+        dict set paths $member $path
+        set claim [list [dict get $record lib] [dict get $record srcset] \
+            $member [dict get $record vhdl_std]]
+        dict set memberships $path $claim 1
+    }
+
+    set selected [::aurig::core::util::_merge_sort_unique $records]
+    dict for {member path} $paths {
+        set claims [dict get $memberships $path]
+        set context [dict create route experimental]
+        if {[dict size $claims] > 1} {
+            dict set context edition state conflicting
+        } else {
+            lassign [lindex [dict keys $claims] 0] lib fileset member edition
+            set source [dict create path $path interpretation raw project $project \
+                library $lib fileset $fileset member $member]
+            dict set context source $source
+            dict set context edition [_vhdl_edition_evidence $edition fileset $source]
+        }
+        dict set contexts $member $context
+    }
+    return $selected
+}
+
 # Main entry: generate project documentation
 proc ::aurig::doc::project_documenter {args} {
     set config ""; set outdir "docs"; set fmt "html"; set verbosity 0
+    set frontend legacy
     # Accept either -config <yaml> or -ini <ini>
     foreach {switch value} $args {
         switch -- $switch {
@@ -1015,6 +1060,7 @@ proc ::aurig::doc::project_documenter {args} {
             -outdir { set outdir $value }
             -format { set fmt [string tolower $value] }
             -verbosity { set verbosity $value }
+            --vhdl-frontend { set frontend $value }
             -help {
                 puts "Usage: ::aurig::doc::project_documenter -config <project.yaml>|-ini <project.ini> -outdir <dir> -format html|md"; return
             }
@@ -1025,6 +1071,8 @@ proc ::aurig::doc::project_documenter {args} {
     if {$fmt ni {html md}} { error "project_documenter: -format must be html or md" }
 
     ::aurig::doc::_require_source_reader
+    ::aurig::doc::_require_vhdl_frontend $frontend
+    set contexts {}
     set sourceFailures [dict create]
     set sourceViewerMap [dict create]
 
@@ -1159,7 +1207,11 @@ proc ::aurig::doc::project_documenter {args} {
         if {$verbosity > 0} { puts "No top-level specified, scanning all files from file_sets..." }
 
         # Collect all files from project
-        set allFiles [::aurig::core::util::collect_project_files -from $config -format $cfgFormat]
+        if {$frontend eq "experimental"} {
+            set allFiles [_collect_frontend_project_files $config $cfgFormat contexts]
+        } else {
+            set allFiles [::aurig::core::util::collect_project_files -from $config -format $cfgFormat]
+        }
 
         # Aggregate all entities and packages across all files
         set allEntities {}
@@ -1181,7 +1233,10 @@ proc ::aurig::doc::project_documenter {args} {
             incr fileCount
             if {$verbosity > 1} { puts "  Parsing: [file tail $filepath]" }
 
-            if {[catch {::aurig::doc::_scan_vhdl_source $filepath} parseDict options]} {
+            if {[catch {::aurig::doc::_scan_vhdl_source $filepath $frontend $contexts receipt} parseDict options]} {
+                if {$frontend eq "experimental" && [_context_scan_failed $receipt]} {
+                    return -options $options $parseDict
+                }
                 ::aurig::doc::_record_project_source_error sourceFailures $filepath $parseDict $options
                 if {$verbosity > 0} { puts "  WARNING: Failed to parse $filepath: $parseDict" }
                 continue
@@ -1408,7 +1463,11 @@ proc ::aurig::doc::project_documenter {args} {
     if {$verbosity > 1} { puts "Collecting project files for recursive scan..." }
 
     if {[catch {
-        set allFiles [::aurig::core::util::collect_project_files -from $config -format $cfgFormat]
+        if {$frontend eq "experimental"} {
+            set allFiles [_collect_frontend_project_files $config $cfgFormat contexts]
+        } else {
+            set allFiles [::aurig::core::util::collect_project_files -from $config -format $cfgFormat]
+        }
     } err errOpts]} {
         if {$verbosity > 0} {
             puts "ERROR: Failed to collect project files: $err"
@@ -1478,6 +1537,7 @@ proc ::aurig::doc::project_documenter {args} {
     set entityFileMap [dict create]
     set packageFiles [list]
     set discoveredParseDicts [dict create]
+    set discoverySnapshots [dict create]
     set fileCount 0
     dict for {filekey fileinfo} $allFiles {
         if {[dict get $fileinfo type] ne "vhdl"} continue
@@ -1488,9 +1548,20 @@ proc ::aurig::doc::project_documenter {args} {
 
         # Discover entity names and packages for hierarchy traversal.
         if {[dict exists $sourceFailures $filepath]} continue
+        set snapshot {}
         if {[catch {
-            set pd [::aurig::doc::_scan_vhdl_source $filepath]
+            ::aurig::doc::_scan_vhdl_source $filepath $frontend $contexts receipt snapshot
+        } pd options]} {
+            if {$frontend eq "experimental" && [_context_scan_failed $receipt]} {
+                return -options $options $pd
+            }
+            ::aurig::doc::_record_project_source_error sourceFailures $filepath $pd $options
+            if {$verbosity > 0} { puts "  WARNING: Could not scan $filepath: $pd" }
+            continue
+        }
+        if {[catch {
             dict set discoveredParseDicts $filepath $pd
+            if {$snapshot ne {}} { dict set discoverySnapshots $filepath $snapshot }
             foreach ename [::aurig::core::analyze::q_entity_names $pd] {
                 # Store the file path for this entity (allow library-qualified names)
                 dict set entityFileMap $ename $filepath
@@ -1641,7 +1712,10 @@ proc ::aurig::doc::project_documenter {args} {
             set reason "project_documenter: cannot locate top-level file '$top' (tried relative to current dir and project_root)"
             if {[string tolower [file extension $top]] in {.vhd .vhdl}} {
                 set expectedPath [file join $projectRoot $top]
-                if {[catch {::aurig::doc::_scan_vhdl_source $expectedPath} err options]} {
+                if {[catch {::aurig::doc::_scan_vhdl_source $expectedPath $frontend $contexts receipt} err options]} {
+                    if {$frontend eq "experimental" && [_context_scan_failed $receipt]} {
+                        return -options $options $err
+                    }
                     ::aurig::doc::_record_project_source_error sourceFailures $expectedPath $err $options
                 }
             }
@@ -1685,17 +1759,26 @@ proc ::aurig::doc::project_documenter {args} {
         if {$verbosity > 1} { puts "  Parsing: [file tail $filepath]" }
 
         if {[dict exists $sourceFailures [file normalize $filepath]]} continue
+        set snapshot {}
         if {[dict exists $discoveredParseDicts $filepath]} {
             set parseDict [dict get $discoveredParseDicts $filepath]
             dict unset discoveredParseDicts $filepath
-        } elseif {[catch {::aurig::doc::_scan_vhdl_source $filepath} parseDict options]} {
+            if {[dict exists $discoverySnapshots $filepath]} {
+                set snapshot [dict get $discoverySnapshots $filepath]
+                dict unset discoverySnapshots $filepath
+            }
+        } elseif {[catch {::aurig::doc::_scan_vhdl_source $filepath $frontend $contexts receipt} parseDict options]} {
+            if {$frontend eq "experimental" && [_context_scan_failed $receipt]} {
+                return -options $options $parseDict
+            }
             ::aurig::doc::_record_project_source_error sourceFailures $filepath $parseDict $options
             if {$verbosity > 0} { puts "  WARNING: Failed to parse $filepath: $parseDict" }
             continue
         }
 
         if {$verbosity > 1} { puts "  Creating viewer for: [file tail $filepath]" }
-        set viewer [::aurig::doc::_project_source_viewer $filepath $outdir $includeLogo sourceFailures]
+        set viewer [::aurig::doc::_project_source_viewer $filepath $outdir $includeLogo sourceFailures $snapshot]
+        unset snapshot
         if {$viewer eq ""} continue
         dict set sourceViewerMap $filepath $viewer
 
@@ -1814,7 +1897,7 @@ proc ::aurig::doc::project_documenter {args} {
         puts "Found [llength $allEntities] entities, [llength $allPackages] packages"
     }
 
-    unset discoveredParseDicts
+    unset discoveredParseDicts discoverySnapshots
     if {$verbosity > 0} { puts "Generated [dict size $sourceViewerMap] source viewer pages" }
 
     # Build reverse hierarchy for "who uses this entity" display

@@ -61,6 +61,41 @@ package require yaml   ;# tcllib, for a YAML manifest
 ::aurig::doc::project_documenter -config project.yaml -format html -outdir build/docs
 ```
 
+## Experimental VHDL frontend
+
+The project runner and both Tcl entry points accept
+`--vhdl-frontend legacy|experimental`. Existing calls and explicit `legacy`
+use the legacy scanner with the Core production pin below.
+
+```sh
+tclsh tools/run_doc_project_inprocess.tcl -manifest project.yaml --vhdl-frontend experimental
+```
+
+```tcl
+::aurig::doc::project_documenter -config project.yaml -format md --vhdl-frontend experimental
+::aurig::doc::documenter -input design.vhd -format md --vhdl-frontend experimental -vhdl-std 2008
+```
+
+Select Core revision `acb7718b14320cee2babddf74fafaa77c92b8f29` through
+`TCLLIBPATH` before starting Tcl. Experimental selection requires Core
+context capability revision 1. Unavailable or incompatible capability raises
+`AURIG DOC FRONTEND CAPABILITY` in Tcl and exits 2 in the runner.
+
+Projects use the explicit `vhdl_std` of the selected source's raw YAML
+`file_sets` membership. Single-file calls accept an explicit `-vhdl-std` for
+the current input. Missing, conflicting, unsupported or unbound evidence,
+including INI and sources reached outside the raw inventory, uses legacy
+fallback. Core can also refuse a file on compatibility grounds. Unexpected
+experimental scanner errors propagate to the caller, with the original error
+message and structured code, and exit 2 in the runner.
+
+Keep project inputs stable throughout generation. Doc checks for a changed
+source when consuming an experimental discovery result with its source viewer
+and raises `AURIG DOC FRONTEND SOURCE_CHANGED` on a detected mismatch. Doc
+uses ordinary local routing variables and clears each before scanning. Failed
+diagnostic delivery leaves routing unknown. Callbacks that inspect or mutate
+scanner frames through variable traces are outside the experimental contract.
+
 ## Output and source errors
 
 Generated HTML, Markdown and text reports use BOM-free UTF-8. Rejected VHDL
@@ -116,8 +151,10 @@ TCLLIBPATH="$(cd ../aurig-core && pwd)" tclsh test/smoke/test_documenter_cleanup
 `test/test_doc_dependency.tcl` proves `aurig::doc` resolves only when `aurig::core` is
 reachable (and fails cleanly when it isn't); `test/test_doc_tcllib_absent.tcl` proves the
 single-file path works without tcllib while the YAML project path requires it.
-CI checks out the pinned Core dependency, sets `TCLLIBPATH` and runs all eight
-harnesses on Tcl 8.6 on Linux and Windows. [CI test list](.github/workflows/ci.yml)
+CI checks out the pinned production Core dependency, sets `TCLLIBPATH` and runs
+nine harnesses on Tcl 8.6 on Linux and Windows. Run
+`test/test_doc_frontend.tcl` with the experimental Core pin to exercise
+admission and per-file refusal as well. [CI test list](.github/workflows/ci.yml)
 
 ## License
 

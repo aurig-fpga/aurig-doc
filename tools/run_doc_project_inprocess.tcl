@@ -14,7 +14,8 @@
 #
 # Usage:
 #   tclsh tools/run_doc_project_inprocess.tcl -manifest <project.yaml> \
-#       [-outdir <dir>] [-format html|md] [-verbosity <n>]
+#       [-outdir <dir>] [-format html|md] [-verbosity <n>] \
+#       [--vhdl-frontend legacy|experimental]
 #   tclsh tools/run_doc_project_inprocess.tcl -help
 #
 #   -manifest <file>   REQUIRED. Project manifest (YAML); maps to
@@ -22,6 +23,7 @@
 #   -outdir <dir>      Output directory (default: docs).
 #   -format html|md    Output format (default: html).
 #   -verbosity <n>     Verbosity level (default: 0).
+#   --vhdl-frontend legacy|experimental  VHDL frontend (default: legacy).
 #   -h | -help | --help  Print this usage and exit 0.
 #
 # Requirements:
@@ -77,6 +79,7 @@ set manifest  ""
 set outdir    "docs"
 set fmt       "html"
 set verbosity 0
+set frontend  legacy
 
 # Argument parsing.
 set argc_count [llength $argv]
@@ -119,6 +122,14 @@ for {set i 0} {$i < $argc_count} {incr i} {
             }
             set verbosity [lindex $argv $i]
         }
+        --vhdl-frontend {
+            incr i
+            if {$i >= $argc_count || [lindex $argv $i] ni {legacy experimental}} {
+                puts stderr "error: --vhdl-frontend requires legacy or experimental"
+                exit 2
+            }
+            set frontend [lindex $argv $i]
+        }
         default {
             puts stderr "error: unknown switch: $arg"
             usage
@@ -136,15 +147,30 @@ if {$manifest eq ""} {
 # Generate. project_documenter raises a Tcl error on any failure (missing or
 # bad manifest, invalid -format, tcllib yaml absent, parse failure); all of
 # these collapse to exit 2.
-if {[catch {
+if {$frontend eq "experimental"} {
+    set code [catch {
+        ::aurig::doc::project_documenter \
+            -config $manifest \
+            -outdir $outdir \
+            -format $fmt \
+            -verbosity $verbosity \
+            --vhdl-frontend experimental
+    } err options]
+} else {
+    # Keep the legacy invocation in its original form in Tcl tracebacks.
+    set code [catch {
     ::aurig::doc::project_documenter \
         -config $manifest \
         -outdir $outdir \
         -format $fmt \
         -verbosity $verbosity
-} err options]} {
+    } err options]
+}
+if {$code} {
     puts stderr $err
-    if {![::aurig::doc::_is_source_error $options]} {
+    if {[dict exists $options -errorinfo] &&
+        ![::aurig::doc::_is_source_error $options] &&
+        [dict get $options -errorcode] ne {AURIG DOC FRONTEND CAPABILITY}} {
         puts stderr [dict get $options -errorinfo]
     }
     exit 2
