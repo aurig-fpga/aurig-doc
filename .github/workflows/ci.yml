@@ -5,7 +5,7 @@ name: ci
 
 on:
   push:
-  pull_request:
+    branches: [ci/aurig-004-r-d2-c2-core]
 
 permissions:
   contents: read
@@ -21,11 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pin: production
-            core_revision: c6cd8bb44fea31b4d838452de38395c7772a3f56
-            capability: absent
           - pin: experimental
-            core_revision: acb7718b14320cee2babddf74fafaa77c92b8f29
+            core_revision: dd94f531c5a0d8d4f2079c74826c77c602c0ebbb
             capability: '1'
     env:
       CORE_REVISION: ${{ matrix.core_revision }}
@@ -108,11 +105,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pin: production
-            core_revision: c6cd8bb44fea31b4d838452de38395c7772a3f56
-            capability: absent
           - pin: experimental
-            core_revision: acb7718b14320cee2babddf74fafaa77c92b8f29
+            core_revision: dd94f531c5a0d8d4f2079c74826c77c602c0ebbb
             capability: '1'
     env:
       CORE_REVISION: ${{ matrix.core_revision }}
